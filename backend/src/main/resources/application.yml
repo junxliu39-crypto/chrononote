@@ -27,13 +27,13 @@ chrononote:
     access-token-ttl-seconds: ${JWT_ACCESS_TTL:7200}
     refresh-token-ttl-seconds: ${JWT_REFRESH_TTL:1209600}
   wechat:
-    mode: ${WECHAT_MODE:mock}
-    app-id: ${WECHAT_APP_ID:mock_app_id}
+    mode: ${WECHAT_MODE:oauth}
+    app-id: ${WECHAT_APP_ID:}
     app-secret: ${WECHAT_APP_SECRET:}
     redirect-uri: ${WECHAT_REDIRECT_URI:http://localhost:5173/login}
   sms:
-    mock-enabled: ${SMS_MOCK_ENABLED:true}
-    expose-dev-code: ${SMS_EXPOSE_DEV_CODE:true}
+    mock-enabled: ${SMS_MOCK_ENABLED:false}
+    expose-dev-code: ${SMS_EXPOSE_DEV_CODE:false}
     ttl-seconds: 300
     cooldown-seconds: 60
     max-attempts: 5

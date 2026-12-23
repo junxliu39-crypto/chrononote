@@ -8,7 +8,7 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
 @Component
-@Profile("!mysql")
+@Profile({"local", "dev", "test"})
 @ConditionalOnProperty(name = "chrononote.sms.mock-enabled", havingValue = "true")
 public class MockSmsSender implements SmsSender {
 
