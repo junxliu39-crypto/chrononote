@@ -120,37 +120,43 @@ public class AccountService {
     @Transactional(rollbackFor = Exception.class)
     public AccountVO updateAccount(Long userId, Long accountId, AccountUpdateRequest req) {
         AppAccount account = requireOwnedAccount(userId, accountId);
+        // Use explicit metadata-only update wrapper so current_balance/version can never be overwritten
+        LambdaUpdateWrapper<AppAccount> wrapper = new LambdaUpdateWrapper<AppAccount>()
+                .eq(AppAccount::getId, account.getId())
+                .eq(AppAccount::getBookId, account.getBookId());
         if (req.accountName() != null && !req.accountName().isBlank()) {
-            account.setAccountName(req.accountName().trim());
+            wrapper.set(AppAccount::getAccountName, req.accountName().trim());
         }
         if (req.accountType() != null) {
-            account.setAccountType(req.accountType().name());
+            wrapper.set(AppAccount::getAccountType, req.accountType().name());
         }
         if (req.icon() != null) {
-            account.setIcon(req.icon().trim());
+            wrapper.set(AppAccount::getIcon, req.icon().trim());
         }
         if (req.color() != null) {
-            account.setColor(req.color().trim());
+            wrapper.set(AppAccount::getColor, req.color().trim());
         }
         if (req.isHidden() != null) {
-            account.setIsHidden(req.isHidden() ? 1 : 0);
+            wrapper.set(AppAccount::getIsHidden, req.isHidden() ? 1 : 0);
         }
         if (Boolean.TRUE.equals(req.isDefault())) {
             clearBookDefault(account.getBookId());
-            account.setIsDefault(1);
+            wrapper.set(AppAccount::getIsDefault, 1);
         } else if (Boolean.FALSE.equals(req.isDefault())) {
-            account.setIsDefault(0);
+            wrapper.set(AppAccount::getIsDefault, 0);
         }
-        accountMapper.updateById(account);
-        return toVO(account);
+        accountMapper.update(new AppAccount(), wrapper);
+        return toVO(accountMapper.selectById(account.getId()));
     }
 
     @Transactional(rollbackFor = Exception.class)
     public AccountVO updateStatus(Long userId, Long accountId, Integer status) {
         AppAccount account = requireOwnedAccount(userId, accountId);
-        account.setStatus(status);
-        accountMapper.updateById(account);
-        return toVO(account);
+        accountMapper.update(new AppAccount(), new LambdaUpdateWrapper<AppAccount>()
+                .eq(AppAccount::getId, account.getId())
+                .eq(AppAccount::getBookId, account.getBookId())
+                .set(AppAccount::getStatus, status));
+        return toVO(accountMapper.selectById(account.getId()));
     }
 
     public PageResult<AccountLedgerVO> listLedgers(Long userId, Long accountId, long pageNum, long pageSize) {
@@ -172,12 +178,14 @@ public class AccountService {
 
     @Transactional(rollbackFor = Exception.class)
     public String adjustBalanceIdempotent(Long userId, Long accountId, AccountAdjustRequest req, String rawKey) {
+        // Authorization MUST run before idempotency replay to prevent cross-account IDOR bypass
+        AppAccount preCheck = requireOwnedAccount(userId, accountId);
+        String path = "/api/accounts/" + accountId + "/adjust";
         String key = idempotencyService.normalizeKey(rawKey);
-        Optional<AppIdempotencyKey> existing = idempotencyService.findExisting(userId, key);
+        Optional<AppIdempotencyKey> existing = idempotencyService.findExisting(userId, key, path);
         if (existing.isPresent()) {
             return existing.get().getResponseBody();
         }
-        AppAccount preCheck = requireOwnedAccount(userId, accountId);
         Map<Long, AppAccount> locked = ledgerDomainService.lockAccountsAscending(List.of(preCheck.getId()));
         AppAccount account = locked.get(preCheck.getId());
 

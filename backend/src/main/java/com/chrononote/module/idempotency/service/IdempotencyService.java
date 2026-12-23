@@ -29,13 +29,16 @@ public class IdempotencyService {
         return trimmed;
     }
 
-    public Optional<AppIdempotencyKey> findExisting(Long userId, String key) {
+    public Optional<AppIdempotencyKey> findExisting(Long userId, String key, String expectedPath) {
         if (key == null) {
             return Optional.empty();
         }
         AppIdempotencyKey row = mapper.selectOne(new LambdaQueryWrapper<AppIdempotencyKey>()
                 .eq(AppIdempotencyKey::getUserId, userId)
                 .eq(AppIdempotencyKey::getIdempotencyKey, key));
+        if (row != null && expectedPath != null && !expectedPath.equals(row.getRequestPath())) {
+            throw new BusinessException(ErrorCode.CONFLICT, "Idempotency-Key已用于其他请求，请更换新键");
+        }
         return Optional.ofNullable(row);
     }
 

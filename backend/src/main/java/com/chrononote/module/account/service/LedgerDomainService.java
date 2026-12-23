@@ -11,6 +11,7 @@ import com.chrononote.module.account.mapper.AppAccountLedgerMapper;
 import com.chrononote.module.account.mapper.AppAccountMapper;
 import com.chrononote.module.account.vo.ReconcileResultVO;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.util.*;
@@ -108,6 +109,7 @@ public class LedgerDomainService {
         }
     }
 
+    @Transactional(readOnly = true)
     public ReconcileResultVO reconcileAccount(Long bookId, Long accountId) {
         AppAccount account = accountMapper.selectById(accountId);
         if (account == null || !account.getBookId().equals(bookId)) {
