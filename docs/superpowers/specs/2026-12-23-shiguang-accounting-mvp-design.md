@@ -15,7 +15,7 @@
 
 ### 1.2 MVP 范围
 **纳入范围（Stage 1）**：
-- 用户注册、登录、退出、Access Token / Refresh Token 轮换刷新、个人资料查看与密码修改
+- 用户认证与账户安全：微信一键登录（生产标准 OAuth2 + 本地/测试 Mock 一键授权）、更多方式（手机号验证码注册、手机号验证码/密码登录、用户名密码登录）、退出、Access Token / Refresh Token 轮换刷新、个人资料查看与密码修改
 - 个人多账本 CRUD、默认账本切换（数据库与鉴权层预留 `app_book_member` 支持后续家庭共享）
 - 资金账户 CRUD、启停/隐藏、默认账户、初始余额 `OPENING` 流水、只追加账户流水查询、余额手动调整（`ADJUSTMENT`）、余额重算核对
 - 一二级收支分类树管理（新增、编辑、排序、停用/启用，历史引用不物理删除）
@@ -73,7 +73,7 @@ F:\iwipspace\chrononote\
 │       │   ├── config/               # SecurityConfig, MyBatisPlusConfig, JacksonConfig, CorsConfig, OpenApiConfig
 │       │   ├── security/             # JwtTokenProvider, JwtAuthenticationFilter, CurrentUser, BookAuthorizationService
 │       │   └── module/
-│       │       ├── auth/             # 注册/登录/刷新/退出/资料/密码 + 新用户初始化
+│       │       ├── auth/             # 微信一键登录(WeChatOAuthClient)、手机短信验证码(SmsSender)、手机/账号注册登录、Token刷新、资料密码 + UserBootstrapService
 │       │       ├── book/             # 账本 CRUD、默认账本、成员校验数据访问
 │       │       ├── account/          # 账户 CRUD、流水查询、余额调整、余额核对
 │       │       ├── category/         # 一二级分类树 CRUD、排序、启停
@@ -106,7 +106,7 @@ F:\iwipspace\chrononote\
 │       ├── types/                    # api.ts, domain.ts
 │       ├── utils/                    # money.ts, date.ts, idempotency.ts, storage.ts
 │       └── views/
-│           ├── auth/                 # LoginView, RegisterView
+│           ├── auth/                 # LoginView（微信一键登录主入口 + 更多方式：手机登录/账号登录）, RegisterView（手机验证码注册 + 账号注册）
 │           ├── home/                 # HomeView
 │           ├── bill/                 # BillListView, BillDetailView
 │           ├── transaction/          # TransactionFormView (新增/编辑/复制)
@@ -124,7 +124,7 @@ F:\iwipspace\chrononote\
 
 ---
 
-## 3. 数据库详细设计（11 张 MVP 核心表）
+## 3. 数据库详细设计（13 张 MVP 核心表）
 
 所有表采用 `InnoDB`、`utf8mb4`、`BIGINT PRIMARY KEY AUTO_INCREMENT`，Flyway SQL 兼容 MySQL 8.0 与 H2 MySQL 模式（不使用仅限 MySQL 的特殊存储过程/触发器语法）。
 
@@ -139,6 +139,9 @@ F:\iwipspace\chrononote\
 | `LedgerDirection` | `IN`, `OUT` | 账户资金变动方向 |
 | `BookType` | `PERSONAL`, `FAMILY`, `TRAVEL`, `CUSTOM` | 账本类型 |
 | `MemberRole` | `OWNER`, `ADMIN`, `MEMBER`, `VIEWER` | 账本成员角色（MVP 写入 `OWNER`） |
+| `OAuthProvider` | `WECHAT` | 第三方登录平台（MVP 支持微信，预留扩展） |
+| `SmsScene` | `REGISTER`, `LOGIN` | 短信验证码业务场景 |
+| `PhoneLoginType` | `SMS_CODE`, `PASSWORD` | 手机号登录方式 |
 
 ### 3.2 表结构定义
 
@@ -148,7 +151,7 @@ CREATE TABLE app_user (
     id            BIGINT       NOT NULL AUTO_INCREMENT PRIMARY KEY,
     username      VARCHAR(64)  NOT NULL,
     nickname      VARCHAR(64)  NOT NULL,
-    password_hash VARCHAR(255) NOT NULL,
+    password_hash VARCHAR(255) NULL,
     phone         VARCHAR(32)  NULL,
     email         VARCHAR(128) NULL,
     avatar_url    VARCHAR(500) NULL,
@@ -158,10 +161,11 @@ CREATE TABLE app_user (
     created_at    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     deleted       TINYINT      NOT NULL DEFAULT 0,
-    CONSTRAINT uk_app_user_username UNIQUE (username)
+    CONSTRAINT uk_app_user_username UNIQUE (username),
+    CONSTRAINT uk_app_user_phone UNIQUE (phone)
 );
-CREATE INDEX idx_app_user_phone ON app_user (phone);
 ```
+> 说明：微信一键登录首次创建的用户 `password_hash` 初始为 `NULL`，直至用户主动设置密码；`uk_app_user_phone` 在 MySQL 8.0 与 H2 MySQL 模式下均允许多个 `NULL` 值，同时保证非空手机号唯一。
 
 #### 2. `app_refresh_token`（刷新令牌表）
 ```sql
@@ -356,10 +360,42 @@ CREATE TABLE app_idempotency_key (
 );
 ```
 
+#### 12. `app_user_oauth`（第三方账号绑定表）
+```sql
+CREATE TABLE app_user_oauth (
+    id         BIGINT       NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    user_id    BIGINT       NOT NULL,
+    provider   VARCHAR(32)  NOT NULL,
+    open_id    VARCHAR(128) NOT NULL,
+    union_id   VARCHAR(128) NULL,
+    nickname   VARCHAR(64)  NULL,
+    avatar_url VARCHAR(500) NULL,
+    created_at DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uk_app_user_oauth_provider_open UNIQUE (provider, open_id)
+);
+CREATE INDEX idx_app_user_oauth_user ON app_user_oauth (user_id);
+```
+
+#### 13. `app_sms_code`（短信验证码表）
+```sql
+CREATE TABLE app_sms_code (
+    id            BIGINT       NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    phone         VARCHAR(32)  NOT NULL,
+    scene         VARCHAR(20)  NOT NULL,
+    code_hash     VARCHAR(128) NOT NULL,
+    expires_at    DATETIME     NOT NULL,
+    used          TINYINT      NOT NULL DEFAULT 0,
+    attempt_count INT          NOT NULL DEFAULT 0,
+    created_at    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_app_sms_code_phone_scene ON app_sms_code (phone, scene, created_at);
+```
+
 > 说明：MySQL 8.0 部署下所有 `updated_at` 字段由 MyBatis-Plus `MetaObjectHandler` 自动填充更新时间戳，确保 MySQL 与 H2 行为完全一致。
 
 ### 3.3 新用户注册自动初始化（同事务）
-调用 `POST /api/auth/register` 成功后，在同一数据库事务内初始化：
+所有新用户创建入口（`POST /api/auth/register`、`POST /api/auth/phone/register` 以及首次 `POST /api/auth/wechat/login`）均在同一数据库事务内调用共享的 `UserBootstrapService.initializeNewUser(Long userId)`，自动初始化：
 1. **默认账本**：`我的账本`（`book_type=PERSONAL`、`base_currency=CNY`、`is_default=1`）+ `app_book_member(role=OWNER)`
 2. **默认账户（4 个）**：
    - `现金`（`CASH`、`is_default=1`、初始余额 `0.00`）
@@ -404,13 +440,26 @@ CREATE TABLE app_idempotency_key (
   }
   ```
 - 分页响应 `PageResult<T>`：`{ "records": [], "total": 100, "pageNum": 1, "pageSize": 20 }`。
-- 错误码映射（HTTP 状态码与 `code` 保持一致）：`400` 参数/业务规则错误、`401` 未认证/令牌无效、`403` 无权限/越权访问、`404` 资源不存在、`409` 状态冲突（重复用户名、已撤销交易重复操作）、`500` 未预期异常。
+- 错误码映射（HTTP 状态码与 `code` 保持一致）：`400` 参数/业务规则错误、`401` 未认证/令牌无效、`403` 无权限/越权访问、`404` 资源不存在、`409` 状态冲突（重复用户名、已注册手机号、已撤销交易重复操作）、`429` 请求过于频繁（如短信验证码 60 秒频控）、`500` 未预期异常。
 
 ### 4.2 认证、Token 轮换与防越权（IDOR）
 - 密码哈希：`BCryptPasswordEncoder`。
 - Token 策略：
   - **Access Token**：JWT HS256，默认有效期 2 小时（可配置），Claims 仅含 `sub`（`userId`）、`username`、`iat`、`exp`。
   - **Refresh Token**：加密随机串，默认有效期 14 天，仅将 SHA-256 哈希写入 `app_refresh_token`；刷新时验证未撤销且未过期后，标记旧记录 `revoked = 1` 并签发新的 Token 对（Rotation）；退出时撤销当前 Refresh Token。
+- **微信一键登录（`WeChatOAuthClient`）**：
+  - 通过配置 `chrononote.wechat.mode=mock|oauth` 切换：
+    - `oauth`（生产）：调用微信开放平台/公众号 `sns/oauth2/access_token` 与 `sns/userinfo`，以 `code` 换取 `openId`、`unionId`、昵称与头像。
+    - `mock`（`local` 与 `test` Profile 默认）：接收前端提交的 `code`（格式如 `mock_wx_<key>`），映射稳定 `openId`，便于无微信商户号环境下完整联调与回归测试。
+  - 登录逻辑：按 `(WECHAT, openId)` 查询 `app_user_oauth`。若已绑定则直接登录签发 Token 对（`isNewUser = false`）；若首次登录则在同一事务内创建 `app_user`（`username = "wx_" + shortUuid`，`password_hash = NULL`，默认昵称取微信昵称或「拾光用户」）、写入 `app_user_oauth`、调用 `UserBootstrapService` 初始化默认账本/账户/分类，签发 Token 对（`isNewUser = true`）。
+- **手机号注册与登录（`SmsSender`）**：
+  - 手机号校验：严格匹配中国大陆 11 位手机号正则 `^1[3-9]\d{9}$`。
+  - 验证码发送（`POST /api/auth/sms/send`）：生成 6 位数字验证码，仅将 SHA-256 哈希存入 `app_sms_code`；有效期 5 分钟；同手机号 + 同场景 60 秒内禁止重复发送（返回 `429`）；`REGISTER` 场景若手机号已存在返回 `409`，`LOGIN` 场景若手机号未注册返回 `404`。
+  - `SmsSender` 抽象：`local`/`test` Profile 使用 `MockSmsSender` 在日志输出验证码，并在响应中附加 `devCode` 字段（仅非生产 Profile 返回，生产 `mysql` Profile 固定不返回 `devCode` 并对接真实短信网关）。
+  - 验证码核销规则：匹配最新一条未过期、未使用（`used = 0`）记录；每次错误 `attempt_count + 1`，累计达到 5 次该验证码立即作废；校验通过立即标记 `used = 1`（单次有效，不可重放）。
+  - 手机注册（`POST /api/auth/phone/register`）：校验验证码与密码（6～64 位），自动生成唯一 `username`（`p_<phone>`），保存 BCrypt 密码哈希与手机号，同事务调用 `UserBootstrapService`，签发 Token 对。
+  - 手机登录（`POST /api/auth/phone/login`）：按 `loginType` 区分 `SMS_CODE`（手机号 + 验证码）或 `PASSWORD`（手机号 + 密码）校验并签发 Token 对。
+- **密码修改（`PUT /api/auth/password`）**：若当前用户为微信一键登录且 `password_hash IS NULL`，允许免填旧密码直接设置初始密码；若已有密码则必须校验旧密码，修改成功后撤销全部历史 Refresh Token。
 - **防越权硬性门禁**：
   - `BookAuthorizationService.requireBookAccess(Long userId, Long bookId, MemberRole minRole)` 统一查询 `app_book_member`（确认 `status = 1` 且对应 `app_book.deleted = 0`）。
   - 所有账本、账户、分类、交易、统计、导出接口均通过当前登录 `userId` 调用该校验；任何跨账本/跨用户 `bookId`、`accountId`、`categoryId`、`transactionId` 访问一律拒绝（`403`），并输出脱敏安全告警日志（不记录密码与完整 Token）。
@@ -456,13 +505,18 @@ CREATE TABLE app_idempotency_key (
 
 | 模块 | 方法与路径 | 说明 |
 |---|---|---|
-| 认证 | `POST /api/auth/register` | 注册并自动初始化默认账本、4 个默认账户及完整分类树 |
+| 认证 | `POST /api/auth/register` | 用户名注册并自动初始化默认账本、4 个默认账户及完整分类树 |
 | 认证 | `POST /api/auth/login` | 用户名 + 密码登录，返回 `{ accessToken, refreshToken, expiresIn, user }` |
+| 认证 | `GET /api/auth/wechat/config` | 返回 `{ mode: "mock"|"oauth", appId, authorizeUrl }` 供前端触发微信一键登录 |
+| 认证 | `POST /api/auth/wechat/login` | 微信一键登录 `{ code, nickname?, avatarUrl? }` → `{ accessToken, refreshToken, expiresIn, isNewUser, user }` |
+| 认证 | `POST /api/auth/sms/send` | 发送短信验证码 `{ phone, scene: "REGISTER"|"LOGIN" }`（60s 频控，非生产返回 `devCode`） |
+| 认证 | `POST /api/auth/phone/register` | 手机号验证码注册 `{ phone, code, password, nickname? }` → Token 对并初始化默认账本/账户/分类 |
+| 认证 | `POST /api/auth/phone/login` | 手机号登录 `{ phone, loginType: "SMS_CODE"|"PASSWORD", code?, password? }` → Token 对 |
 | 认证 | `POST /api/auth/refresh` | Refresh Token 轮换刷新 |
 | 认证 | `POST /api/auth/logout` | 撤销 Refresh Token |
 | 用户 | `GET /api/auth/profile` | 获取当前用户资料 |
 | 用户 | `PUT /api/auth/profile` | 修改昵称、手机号、邮箱、时区 |
-| 用户 | `PUT /api/auth/password` | 校验旧密码后修改密码，并撤销历史 Refresh Token |
+| 用户 | `PUT /api/auth/password` | 修改密码（微信初始无密码用户可免填旧密码直接设置），并撤销历史 Refresh Token |
 | 账本 | `GET /api/books` | 查询当前用户所属全部有效账本 |
 | 账本 | `POST /api/books` | 新建个人账本（自动写入 `OWNER` 及默认分类树） |
 | 账本 | `PUT /api/books/{id}` | 修改账本名称、类型、描述 |
@@ -511,6 +565,7 @@ CREATE TABLE app_idempotency_key (
 - **色彩令牌（`src/styles/tokens.css`）**：
   - 品牌主色：深海蓝 `#1E4E79` / 拾光蓝 `#2563EB`
   - 拾光点缀：暖金 `#D99B26`
+  - 微信主操作色：`#07C160`（专用于「微信一键登录」主按钮）
   - 背景画布：`#F4F6F9`；卡片表面：`#FFFFFF`；分割线：`#E5E7EB`
   - 主文字：`#111827`；次文字：`#6B7280`
   - 语义双标识（颜色 + 符号 + 文字，不仅靠颜色区分）：
@@ -523,8 +578,8 @@ CREATE TABLE app_idempotency_key (
 
 | 路由 | 页面组件 | 核心功能 |
 |---|---|---|
-| `/login` | `LoginView` | 用户名密码登录、品牌页头、跳转注册 |
-| `/register` | `RegisterView` | 注册并自动进入首页（已预置账本/账户/分类） |
+| `/login` | `LoginView` | 顶部「拾光记账」品牌头图；主入口为醒目的 **「微信一键登录」** 绿色主按钮（`mock` 模式下弹出模拟微信授权弹窗确认，可一键体验；`oauth` 模式下跳转微信授权回跳）；下方提供 **「更多方式」** 入口：切换 **手机登录**（支持短信验证码登录与手机号+密码登录，带 60s 倒计时）、跳转 **手机注册**、以及 **账号密码登录** |
+| `/register` | `RegisterView` | 默认展示 **手机注册**（手机号 + 60s 倒计时短信验证码 + 设置密码 + 昵称，注册成功自动登录并进入已初始化的首页），底部提供切换 **账号密码注册** 与返回 **微信一键登录** 入口 |
 | `/home` | `HomeView` | 顶部账本与月份切换、隐私开关、收支结余卡片、账户总余额与快捷预览、分类环形图 Top 排行、近期账单（日期分组，点击详情/复制） |
 | `/bill` | `BillListView` | 关键词搜索、组合筛选抽屉、日期分组触底分页、导出 CSV/Excel 入口 |
 | `/bill/detail/:id` | `BillDetailView` | 交易编号、金额、类型、分类、账户/转账双方、日期、商户、备注、修改审计记录、编辑/删除/复制记账 |
@@ -565,6 +620,8 @@ CREATE TABLE app_idempotency_key (
 8. **并发防死锁与无丢失更新**：多线程并发向同一账户记支出/收入 + 双向并发转账（A→B 与 B→A）→ 完成后账户余额与流水重算值 100% 一致，无死锁异常。
 9. **IDOR 越权拦截**：用户 B 访问用户 A 的 `bookId` / `accountId` / `categoryId` / `transactionId` / `statistics` / `export` → 全部返回 `403`。
 10. **导出验证**：CSV 导出包含 UTF-8 BOM 与正确记录；Excel 导出为合法 `.xlsx` 可被 EasyExcel 回读且行数金额准确。
+11. **微信一键登录**：`GET /api/auth/wechat/config` 返回模式配置；首次 `POST /api/auth/wechat/login` 自动创建用户、`app_user_oauth` 及默认账本/4 账户/16 大分类树并返回 `isNewUser = true`；同 `code`/`openId` 再次登录复用既有用户并返回 `isNewUser = false`；初始无密码微信用户可直接通过 `PUT /api/auth/password` 设置密码。
+12. **手机号注册与手机号登录**：`POST /api/auth/sms/send` 校验手机号格式（非法返回 `400`）、60s 频控（重复返回 `429`）、已注册拦截（`409`）；`POST /api/auth/phone/register` 验证验证码并初始化默认账本/账户/分类；验证码用后即废（重放返回 `400`）、连续错 5 次失效；`POST /api/auth/phone/login` 的 `SMS_CODE` 与 `PASSWORD` 两种模式均正常签发 Token 对。
 
 ### 6.2 前端质量门禁
 - **Vitest 单元测试**：`money.ts`（千位分隔、两位小数、正负号）、`AmountInput` 输入状态机（小数位限制、退格、清零）、`idempotency.ts` 键管理。
@@ -577,7 +634,7 @@ CREATE TABLE app_idempotency_key (
 ---
 
 ## 7. 运维与容器部署模板
-仓库根目录提供 `docker-compose.yml`（MySQL 8.0 + Spring Boot `mysql` Profile + Nginx 托管前端构建产物并反向代理 `/api`），以及 `.env.example`（JWT 密钥、数据库口令占位示例，真实密钥不入库）。
+仓库根目录提供 `docker-compose.yml`（MySQL 8.0 + Spring Boot `mysql` Profile + Nginx 托管前端构建产物并反向代理 `/api`），以及 `.env.example`（JWT 密钥、数据库口令占位示例，以及可选的微信 OAuth `WECHAT_MODE`、`WECHAT_APP_ID`、`WECHAT_APP_SECRET` 与短信网关配置占位，真实密钥不入库）。
 
 ---
 
