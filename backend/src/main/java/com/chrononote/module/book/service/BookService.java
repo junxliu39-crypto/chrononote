@@ -109,6 +109,9 @@ public class BookService {
     public BookVO updateBook(Long userId, Long bookId, BookUpdateRequest req) {
         authService.requireBookAccess(userId, bookId, MemberRole.OWNER);
         AppBook book = bookMapper.selectById(bookId);
+        if (book == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "账本不存在");
+        }
         book.setBookName(req.bookName().trim());
         if (req.bookType() != null) {
             book.setBookType(req.bookType().name());
@@ -122,6 +125,9 @@ public class BookService {
     public void deleteBook(Long userId, Long bookId) {
         authService.requireBookAccess(userId, bookId, MemberRole.OWNER);
         AppBook book = bookMapper.selectById(bookId);
+        if (book == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "账本不存在");
+        }
         List<BookVO> userBooks = listUserBooks(userId);
         if (userBooks.size() <= 1) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "至少需要保留一个账本");
@@ -129,16 +135,19 @@ public class BookService {
         if (Integer.valueOf(1).equals(book.getIsDefault())) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "默认账本不可删除，请先切换默认账本");
         }
+        bookMemberMapper.update(new AppBookMember(), new LambdaUpdateWrapper<AppBookMember>()
+                .eq(AppBookMember::getBookId, bookId)
+                .set(AppBookMember::getStatus, 0));
         bookMapper.deleteById(bookId);
     }
 
     @Transactional(rollbackFor = Exception.class)
     public void setDefaultBook(Long userId, Long bookId) {
         authService.requireBookAccess(userId, bookId, MemberRole.OWNER);
-        bookMapper.update(null, new LambdaUpdateWrapper<AppBook>()
+        bookMapper.update(new AppBook(), new LambdaUpdateWrapper<AppBook>()
                 .eq(AppBook::getOwnerUserId, userId)
                 .set(AppBook::getIsDefault, 0));
-        bookMapper.update(null, new LambdaUpdateWrapper<AppBook>()
+        bookMapper.update(new AppBook(), new LambdaUpdateWrapper<AppBook>()
                 .eq(AppBook::getId, bookId)
                 .set(AppBook::getIsDefault, 1));
     }
