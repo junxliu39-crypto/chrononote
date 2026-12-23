@@ -2,10 +2,12 @@ package com.chrononote.module.auth.client;
 
 import com.chrononote.common.util.HashUtils;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
 @Component
-@ConditionalOnProperty(name = "chrononote.wechat.mode", havingValue = "mock", matchIfMissing = true)
+@Profile("!mysql")
+@ConditionalOnProperty(name = "chrononote.wechat.mode", havingValue = "mock")
 public class MockWeChatOAuthClient implements WeChatOAuthClient {
 
     @Override

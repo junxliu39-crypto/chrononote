@@ -3,9 +3,13 @@ package com.chrononote.module.auth.sms;
 import com.chrononote.common.enums.SmsScene;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
 @Component
+@Profile("!mysql")
+@ConditionalOnProperty(name = "chrononote.sms.mock-enabled", havingValue = "true")
 public class MockSmsSender implements SmsSender {
 
     private static final Logger log = LoggerFactory.getLogger(MockSmsSender.class);

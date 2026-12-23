@@ -106,7 +106,8 @@ public class AuthService {
     public AuthTokenVO login(LoginRequest req) {
         AppUser user = userMapper.selectOne(new LambdaQueryWrapper<AppUser>()
                 .eq(AppUser::getUsername, req.username().trim()));
-        if (user == null || user.getPasswordHash() == null
+        if (user == null || !Integer.valueOf(1).equals(user.getStatus())
+                || user.getPasswordHash() == null
                 || !passwordEncoder.matches(req.password(), user.getPasswordHash())) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED, "用户名或密码错误");
         }
@@ -132,8 +133,8 @@ public class AuthService {
 
         if (oauth != null) {
             AppUser existing = userMapper.selectById(oauth.getUserId());
-            if (existing == null) {
-                throw new BusinessException(ErrorCode.UNAUTHORIZED, "关联账号不存在或已注销");
+            if (existing == null || !Integer.valueOf(1).equals(existing.getStatus())) {
+                throw new BusinessException(ErrorCode.UNAUTHORIZED, "关联账号不存在或已禁用");
             }
             return issueTokenPair(existing, false);
         }
@@ -201,11 +202,11 @@ public class AuthService {
         String phone = req.phone().trim();
         AppUser user = userMapper.selectOne(new LambdaQueryWrapper<AppUser>()
                 .eq(AppUser::getPhone, phone));
-        if (user == null) {
-            throw new BusinessException(ErrorCode.NOT_FOUND, "该手机号尚未注册");
+        if (user == null || !Integer.valueOf(1).equals(user.getStatus())) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "该手机号尚未注册或已禁用");
         }
         if (req.loginType() == PhoneLoginType.SMS_CODE) {
-            smsCodeService.verifyAndConsume(phone, SmsScene.LOGIN, req.code());
+            smsCodeService.verifyAndConsume(phone, SmsScene.LOGIN, req.code() == null ? null : req.code().trim());
         } else {
             if (req.password() == null || req.password().isBlank()
                     || user.getPasswordHash() == null
@@ -219,19 +220,25 @@ public class AuthService {
     @Transactional(rollbackFor = Exception.class)
     public AuthTokenVO refresh(RefreshTokenRequest req) {
         String hash = HashUtils.sha256(req.refreshToken().trim());
+        LocalDateTime now = LocalDateTime.now();
         AppRefreshToken stored = refreshTokenMapper.selectOne(new LambdaQueryWrapper<AppRefreshToken>()
                 .eq(AppRefreshToken::getTokenHash, hash));
-        if (stored == null || stored.getRevoked() != 0
-                || stored.getExpiresAt() == null
-                || stored.getExpiresAt().isBefore(LocalDateTime.now())) {
+        if (stored == null) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED, "刷新令牌无效或已过期");
         }
-        stored.setRevoked(1);
-        refreshTokenMapper.updateById(stored);
+        // Atomic conditional revoke prevents concurrent refresh token rotation race (TOCTOU)
+        int updated = refreshTokenMapper.update(null, new LambdaUpdateWrapper<AppRefreshToken>()
+                .eq(AppRefreshToken::getId, stored.getId())
+                .eq(AppRefreshToken::getRevoked, 0)
+                .gt(AppRefreshToken::getExpiresAt, now)
+                .set(AppRefreshToken::getRevoked, 1));
+        if (updated != 1) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED, "刷新令牌无效或已过期");
+        }
 
         AppUser user = userMapper.selectById(stored.getUserId());
-        if (user == null) {
-            throw new BusinessException(ErrorCode.UNAUTHORIZED, "用户不存在");
+        if (user == null || !Integer.valueOf(1).equals(user.getStatus())) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED, "用户不存在或已禁用");
         }
         return issueTokenPair(user, null);
     }
@@ -264,20 +271,7 @@ public class AuthService {
         if (req.nickname() != null && !req.nickname().isBlank()) {
             user.setNickname(req.nickname().trim());
         }
-        if (req.phone() != null) {
-            String trimmedPhone = req.phone().trim();
-            if (trimmedPhone.isEmpty()) {
-                user.setPhone(null);
-            } else {
-                AppUser other = userMapper.selectOne(new LambdaQueryWrapper<AppUser>()
-                        .eq(AppUser::getPhone, trimmedPhone)
-                        .ne(AppUser::getId, userId));
-                if (other != null) {
-                    throw new BusinessException(ErrorCode.CONFLICT, "该手机号已被其他账号绑定");
-                }
-                user.setPhone(trimmedPhone);
-            }
-        }
+        // Phone binding requires SMS verification via registration/dedicated flow; never mutate phone here
         if (req.email() != null) {
             user.setEmail(req.email().trim().isEmpty() ? null : req.email().trim());
         }

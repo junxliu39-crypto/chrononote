@@ -1,6 +1,7 @@
 package com.chrononote.module.auth.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.chrononote.common.api.ErrorCode;
 import com.chrononote.common.enums.SmsScene;
 import com.chrononote.common.exception.BusinessException;
@@ -17,6 +18,8 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.LocalDateTime;
 import java.util.regex.Pattern;
@@ -75,10 +78,18 @@ public class SmsCodeService {
                 .orderByDesc(AppSmsCode::getId)
                 .last("LIMIT 1"));
         LocalDateTime now = LocalDateTime.now();
-        if (latest != null && latest.getCreatedAt() != null
-                && latest.getCreatedAt().plusSeconds(cooldownSeconds).isAfter(now)) {
-            throw new BusinessException(ErrorCode.TOO_MANY_REQUESTS, "验证码发送过于频繁，请60秒后再试");
+        if (latest != null && (latest.getCreatedAt() == null
+                || latest.getCreatedAt().plusSeconds(cooldownSeconds).isAfter(now))) {
+            throw new BusinessException(ErrorCode.TOO_MANY_REQUESTS,
+                    "验证码发送过于频繁，请" + cooldownSeconds + "秒后再试");
         }
+
+        // Invalidate any older unused codes for this phone + scene so prior codes can never resurrect
+        smsCodeMapper.update(null, new LambdaUpdateWrapper<AppSmsCode>()
+                .eq(AppSmsCode::getPhone, phone)
+                .eq(AppSmsCode::getScene, scene.name())
+                .eq(AppSmsCode::getUsed, 0)
+                .set(AppSmsCode::getUsed, 1));
 
         String rawCode = String.format("%06d", RANDOM.nextInt(1_000_000));
         AppSmsCode record = new AppSmsCode();
@@ -98,42 +109,51 @@ public class SmsCodeService {
         if (code == null || !code.matches("^\\d{6}$")) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "验证码为6位数字");
         }
+        // Query the latest code regardless of `used` so an invalidated code never falls back to an older one
         AppSmsCode latest = smsCodeMapper.selectOne(new LambdaQueryWrapper<AppSmsCode>()
                 .eq(AppSmsCode::getPhone, phone)
                 .eq(AppSmsCode::getScene, scene.name())
-                .eq(AppSmsCode::getUsed, 0)
                 .orderByDesc(AppSmsCode::getId)
                 .last("LIMIT 1"));
-        if (latest == null) {
+        LocalDateTime now = LocalDateTime.now();
+        if (latest == null || latest.getUsed() == null || latest.getUsed() != 0) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "验证码无效或已使用");
         }
-        if (latest.getExpiresAt() == null || latest.getExpiresAt().isBefore(LocalDateTime.now())) {
+        if (latest.getExpiresAt() == null || latest.getExpiresAt().isBefore(now)) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "验证码已过期，请重新获取");
         }
         if (latest.getAttemptCount() >= maxAttempts) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "验证码错误次数过多，请重新获取");
         }
 
-        String candidateHash = HashUtils.sha256(code);
-        if (!candidateHash.equals(latest.getCodeHash())) {
-            int nextAttempts = latest.getAttemptCount() + 1;
-            int nextUsed = nextAttempts >= maxAttempts ? 1 : 0;
-            // Persist attempt increment even if caller transaction rolls back
-            requiresNewTx.executeWithoutResult(status ->
-                    smsCodeMapper.updateById(buildAttemptUpdate(latest.getId(), nextAttempts, nextUsed)));
+        byte[] candidate = HashUtils.sha256(code).getBytes(StandardCharsets.UTF_8);
+        byte[] expected = latest.getCodeHash().getBytes(StandardCharsets.UTF_8);
+        if (!MessageDigest.isEqual(candidate, expected)) {
+            Integer exhausted = requiresNewTx.execute(status -> {
+                smsCodeMapper.update(null, new LambdaUpdateWrapper<AppSmsCode>()
+                        .eq(AppSmsCode::getId, latest.getId())
+                        .eq(AppSmsCode::getUsed, 0)
+                        .setSql("attempt_count = attempt_count + 1"));
+                return smsCodeMapper.update(null, new LambdaUpdateWrapper<AppSmsCode>()
+                        .eq(AppSmsCode::getId, latest.getId())
+                        .eq(AppSmsCode::getUsed, 0)
+                        .ge(AppSmsCode::getAttemptCount, maxAttempts)
+                        .set(AppSmsCode::getUsed, 1));
+            });
+            boolean locked = exhausted != null && exhausted > 0;
             throw new BusinessException(ErrorCode.BAD_REQUEST,
-                    nextUsed == 1 ? "验证码错误次数过多，请重新获取" : "验证码错误");
+                    locked ? "验证码错误次数过多，请重新获取" : "验证码错误");
         }
 
-        latest.setUsed(1);
-        smsCodeMapper.updateById(latest);
-    }
-
-    private AppSmsCode buildAttemptUpdate(Long id, int attempts, int used) {
-        AppSmsCode u = new AppSmsCode();
-        u.setId(id);
-        u.setAttemptCount(attempts);
-        u.setUsed(used);
-        return u;
+        // Atomic conditional consume prevents concurrent replay (TOCTOU)
+        int consumed = smsCodeMapper.update(null, new LambdaUpdateWrapper<AppSmsCode>()
+                .eq(AppSmsCode::getId, latest.getId())
+                .eq(AppSmsCode::getUsed, 0)
+                .lt(AppSmsCode::getAttemptCount, maxAttempts)
+                .gt(AppSmsCode::getExpiresAt, now)
+                .set(AppSmsCode::getUsed, 1));
+        if (consumed != 1) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "验证码无效或已使用");
+        }
     }
 }

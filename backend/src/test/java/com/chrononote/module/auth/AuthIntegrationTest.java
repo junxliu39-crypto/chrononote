@@ -1,5 +1,8 @@
 package com.chrononote.module.auth;
 
+import com.chrononote.common.enums.MemberRole;
+import com.chrononote.common.exception.BusinessException;
+import com.chrononote.security.BookAuthorizationService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -24,6 +27,7 @@ class AuthIntegrationTest {
     @Autowired private MockMvc mockMvc;
     @Autowired private ObjectMapper objectMapper;
     @Autowired private JdbcTemplate jdbcTemplate;
+    @Autowired private BookAuthorizationService bookAuthorizationService;
 
     @BeforeEach
     void cleanDb() {
@@ -212,5 +216,74 @@ class AuthIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"phone\":\"13700137000\",\"code\":\"" + validCode + "\",\"password\":\"PhonePass1\"}"))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void loginBootstrapProfileAuthGuardAndPasswordRevocationWork() throws Exception {
+        // Unauthenticated protected endpoint returns 401 JSON
+        mockMvc.perform(get("/api/auth/profile"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(401));
+
+        // Register alice and verify bootstrap counts
+        String regRes = mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"alice_login\",\"password\":\"Pass1234\",\"nickname\":\"Alice\"}"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        JsonNode regData = objectMapper.readTree(regRes).get("data");
+        long aliceId = regData.get("user").get("id").asLong();
+        String aliceToken = regData.get("accessToken").asText();
+        String aliceRefresh = regData.get("refreshToken").asText();
+
+        assertEquals(1, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM app_book WHERE owner_user_id = ?", Integer.class, aliceId));
+        assertEquals(1, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM app_book_member WHERE user_id = ? AND role = 'OWNER'", Integer.class, aliceId));
+        Long bookId = jdbcTemplate.queryForObject("SELECT id FROM app_book WHERE owner_user_id = ?", Long.class, aliceId);
+        assertEquals(4, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM app_account WHERE book_id = ?", Integer.class, bookId));
+        assertEquals(10, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM app_category WHERE book_id = ? AND category_type = 'EXPENSE' AND parent_id = 0", Integer.class, bookId));
+        assertEquals(6, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM app_category WHERE book_id = ? AND category_type = 'INCOME' AND parent_id = 0", Integer.class, bookId));
+
+        // POST /api/auth/login success & wrong password
+        mockMvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"alice_login\",\"password\":\"Pass1234\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.accessToken").isNotEmpty());
+        mockMvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"alice_login\",\"password\":\"WrongPass\"}"))
+                .andExpect(status().isUnauthorized());
+
+        // Profile update updates nickname/email but does NOT bind unverified phone
+        mockMvc.perform(put("/api/auth/profile")
+                        .header("Authorization", "Bearer " + aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"nickname\":\"Alice2\",\"phone\":\"13600136000\",\"email\":\"a@example.com\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.nickname").value("Alice2"))
+                .andExpect(jsonPath("$.data.email").value("a@example.com"))
+                .andExpect(jsonPath("$.data.phone").isEmpty());
+
+        // Password change revokes old refresh token
+        mockMvc.perform(put("/api/auth/password")
+                        .header("Authorization", "Bearer " + aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"oldPassword\":\"Pass1234\",\"newPassword\":\"Pass5678\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/auth/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"refreshToken\":\"" + aliceRefresh + "\"}"))
+                .andExpect(status().isUnauthorized());
+
+        // BookAuthorizationService IDOR check
+        String bobRes = mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"bob_idor\",\"password\":\"Pass1234\"}"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        long bobId = objectMapper.readTree(bobRes).get("data").get("user").get("id").asLong();
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> bookAuthorizationService.requireBookAccess(bobId, bookId, MemberRole.OWNER));
+        assertEquals(403, ex.getCode());
     }
 }
