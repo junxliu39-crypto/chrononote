@@ -1,0 +1,56 @@
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: chrononote-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root123456}
+      MYSQL_DATABASE: ${DB_NAME:-chrononote}
+      MYSQL_USER: ${DB_USER:-chrononote}
+      MYSQL_PASSWORD: ${DB_PASSWORD:-chrononote}
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build: ./backend
+    container_name: chrononote-backend
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: mysql
+      DB_HOST: mysql
+      DB_PORT: 3306
+      DB_NAME: ${DB_NAME:-chrononote}
+      DB_USER: ${DB_USER:-chrononote}
+      DB_PASSWORD: ${DB_PASSWORD:-chrononote}
+      JWT_SECRET: ${JWT_SECRET}
+      WECHAT_MODE: ${WECHAT_MODE:-oauth}
+      WECHAT_APP_ID: ${WECHAT_APP_ID:-}
+      WECHAT_APP_SECRET: ${WECHAT_APP_SECRET:-}
+      WECHAT_REDIRECT_URI: ${WECHAT_REDIRECT_URI:-http://localhost/login}
+      SMS_MOCK_ENABLED: ${SMS_MOCK_ENABLED:-false}
+      SMS_EXPOSE_DEV_CODE: ${SMS_EXPOSE_DEV_CODE:-false}
+    ports:
+      - "8080:8080"
+
+  frontend:
+    build: ./frontend
+    container_name: chrononote-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "80:80"
+
+volumes:
+  mysql_data:
