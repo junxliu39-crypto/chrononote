@@ -20,11 +20,17 @@ export const useAccountStore = defineStore('account', () => {
     return summary
   }
 
+  function reset() {
+    accounts.value = []
+    totalBalance.value = '0.00'
+  }
+
   return {
     accounts,
     totalBalance,
     activeAccounts,
     defaultAccount,
-    fetchAccounts
+    fetchAccounts,
+    reset
   }
 })

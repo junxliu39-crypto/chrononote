@@ -26,10 +26,16 @@ export const useCategoryStore = defineStore('category', () => {
     return null
   }
 
+  function reset() {
+    expenseTree.value = []
+    incomeTree.value = []
+  }
+
   return {
     expenseTree,
     incomeTree,
     fetchCategories,
-    findById
+    findById,
+    reset
   }
 })

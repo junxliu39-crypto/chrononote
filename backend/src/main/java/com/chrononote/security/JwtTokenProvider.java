@@ -21,6 +21,9 @@ public class JwtTokenProvider {
     public JwtTokenProvider(
             @Value("${chrononote.jwt.secret}") String secret,
             @Value("${chrononote.jwt.access-token-ttl-seconds:7200}") long accessTokenTtlSeconds) {
+        if (secret == null || secret.isBlank() || secret.getBytes(StandardCharsets.UTF_8).length < 32) {
+            throw new IllegalStateException("chrononote.jwt.secret (JWT_SECRET) must be configured and at least 32 UTF-8 bytes");
+        }
         this.secretKey = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
         this.accessTokenTtlSeconds = accessTokenTtlSeconds;
     }

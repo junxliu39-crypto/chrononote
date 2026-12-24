@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { showFailToast } from 'vant'
 import * as echarts from 'echarts'
 import { useUserStore } from '@/stores/user'
 import { useBookStore } from '@/stores/book'
@@ -43,25 +44,34 @@ const groupedRecent = computed(() => {
   }))
 })
 
+let reqSeq = 0
+
 async function loadData() {
-  if (!bookStore.books.length) {
-    await bookStore.fetchBooks()
+  const seq = ++reqSeq
+  try {
+    if (!bookStore.books.length) {
+      await bookStore.fetchBooks()
+    }
+    const bookId = bookStore.activeBook?.id
+    if (!bookId || seq !== reqSeq) return
+    const { startDate, endDate } = monthInfo.value
+    const [ov, cat, txPage] = await Promise.all([
+      statisticsApi.overview(bookId, startDate, endDate),
+      statisticsApi.category(bookId, startDate, endDate, 'EXPENSE'),
+      transactionApi.list({ bookId, startDate, endDate, pageNum: 1, pageSize: 10 }),
+      accountStore.fetchAccounts(bookId, false),
+      categoryStore.fetchCategories(bookId, false)
+    ])
+    if (seq !== reqSeq) return
+    overview.value = ov
+    categoryStats.value = cat
+    recentTxs.value = txPage.records
+    await nextTick()
+    if (seq === reqSeq) renderDonut()
+  } catch (err: any) {
+    if (seq !== reqSeq) return
+    showFailToast(err.message || '加载首页数据失败')
   }
-  const bookId = bookStore.activeBook?.id
-  if (!bookId) return
-  const { startDate, endDate } = monthInfo.value
-  const [ov, cat, txPage] = await Promise.all([
-    statisticsApi.overview(bookId, startDate, endDate),
-    statisticsApi.category(bookId, startDate, endDate, 'EXPENSE'),
-    transactionApi.list({ bookId, startDate, endDate, pageNum: 1, pageSize: 10 }),
-    accountStore.fetchAccounts(bookId, false),
-    categoryStore.fetchCategories(bookId, false)
-  ])
-  overview.value = ov
-  categoryStats.value = cat
-  recentTxs.value = txPage.records
-  await nextTick()
-  renderDonut()
 }
 
 function renderDonut() {
@@ -71,7 +81,7 @@ function renderDonut() {
   }
   const items = categoryStats.value.items.slice(0, 6)
   chart.setOption({
-    tooltip: { trigger: 'item', formatter: '{b}: ¥{c} ({d}%)' },
+    tooltip: { trigger: 'item', renderMode: 'richText', formatter: '{b}: ¥{c} ({d}%)' },
     series: [
       {
         type: 'pie',

@@ -5,6 +5,8 @@ spring:
     username: sa
     password: ""
 chrononote:
+  jwt:
+    secret: ChronoNoteTestSecretKeyMustBeAtLeast32BytesLong2026!
   wechat:
     mode: mock
   sms:

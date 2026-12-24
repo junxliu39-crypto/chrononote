@@ -31,11 +31,18 @@ export const useBookStore = defineStore('book', () => {
     storage.setActiveBookId(id)
   }
 
+  function reset() {
+    books.value = []
+    activeBookId.value = null
+    storage.setActiveBookId(null)
+  }
+
   return {
     books,
     activeBookId,
     activeBook,
     fetchBooks,
-    setActiveBook
+    setActiveBook,
+    reset
   }
 })

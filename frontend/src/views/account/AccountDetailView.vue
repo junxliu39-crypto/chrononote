@@ -14,8 +14,11 @@ const router = useRouter()
 const bookStore = useBookStore()
 const accountStore = useAccountStore()
 
-const accountId = computed(() => Number(route.params.id))
-const account = computed(() => accountStore.accounts.find((a) => a.id === accountId.value) || null)
+const accountId = computed(() => {
+  const n = Number(route.params.id)
+  return Number.isInteger(n) && n > 0 ? n : null
+})
+const account = computed(() => accountId.value ? accountStore.accounts.find((a) => a.id === accountId.value) || null : null)
 
 const ledgers = ref<AccountLedgerVO[]>([])
 const loading = ref(false)
@@ -28,7 +31,14 @@ const adjustReason = ref('')
 const adjusting = ref(false)
 const idemKey = ref(createIdempotencyKey())
 
+let reqSeq = 0
+
 async function loadLedgers(reset = false) {
+  if (!accountId.value) {
+    finished.value = true
+    return
+  }
+  const seq = ++reqSeq
   if (reset) {
     pageNum.value = 1
     ledgers.value = []
@@ -37,6 +47,7 @@ async function loadLedgers(reset = false) {
   loading.value = true
   try {
     const res = await accountApi.ledgers(accountId.value, pageNum.value, 20)
+    if (seq !== reqSeq) return
     ledgers.value = reset ? res.records : [...ledgers.value, ...res.records]
     if (ledgers.value.length >= res.total || res.records.length < 20) {
       finished.value = true
@@ -44,14 +55,16 @@ async function loadLedgers(reset = false) {
       pageNum.value += 1
     }
   } catch (err: any) {
+    if (seq !== reqSeq) return
     showFailToast(err.message || '加载流水失败')
     finished.value = true
   } finally {
-    loading.value = false
+    if (seq === reqSeq) loading.value = false
   }
 }
 
 async function handleReconcile() {
+  if (!accountId.value) return
   try {
     const res = await accountApi.reconcile(accountId.value)
     await showDialog({
@@ -71,6 +84,7 @@ function openAdjust() {
 }
 
 async function submitAdjust() {
+  if (!accountId.value) return
   if (actualBalance.value === '' || Number.isNaN(Number(actualBalance.value))) {
     showFailToast('请输入有效金额')
     return
@@ -83,8 +97,8 @@ async function submitAdjust() {
     }, idemKey.value)
     showSuccessToast('余额调整完成')
     showAdjust.value = false
-    if (bookStore.activeBook) await accountStore.fetchAccounts(bookStore.activeBook.id, true)
-    await loadLedgers(true)
+    if (bookStore.activeBook) await accountStore.fetchAccounts(bookStore.activeBook.id, true).catch(() => {})
+    await loadLedgers(true).catch(() => {})
   } catch (err: any) {
     showFailToast(err.message || '调整失败')
   } finally {
@@ -93,8 +107,17 @@ async function submitAdjust() {
 }
 
 onMounted(async () => {
-  if (!bookStore.books.length) await bookStore.fetchBooks()
-  if (bookStore.activeBook) await accountStore.fetchAccounts(bookStore.activeBook.id, true)
+  if (!accountId.value) {
+    showFailToast('无效的账户 ID')
+    router.back()
+    return
+  }
+  try {
+    if (!bookStore.books.length) await bookStore.fetchBooks()
+    if (bookStore.activeBook) await accountStore.fetchAccounts(bookStore.activeBook.id, true)
+  } catch (err: any) {
+    showFailToast(err.message || '加载账户失败')
+  }
   await loadLedgers(true)
 })
 </script>
@@ -117,7 +140,7 @@ onMounted(async () => {
 
       <div class="cn-card" style="margin-top: 12px">
         <div class="cn-section-title">资金流水（只追加不可篡改）</div>
-        <van-list v-model:loading="loading" :finished="finished" finished-text="没有更多流水了" @load="loadLedgers(false)">
+        <van-list v-model:loading="loading" :finished="finished" :immediate-check="false" finished-text="没有更多流水了" @load="loadLedgers(false)">
           <van-empty v-if="!loading && !ledgers.length" description="暂无流水记录" image-size="56" />
           <div v-for="l in ledgers" :key="l.id" class="ledger-row">
             <div>

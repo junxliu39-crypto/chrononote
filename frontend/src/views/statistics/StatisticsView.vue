@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { showFailToast, showToast } from 'vant'
 import dayjs from 'dayjs'
 import * as echarts from 'echarts'
 import { useBookStore } from '@/stores/book'
@@ -48,22 +49,35 @@ function step(delta: number) {
   else if (periodMode.value === 'YEAR') anchorDate.value = d.add(delta, 'year').format('YYYY-MM-DD')
 }
 
+let reqSeq = 0
+
 async function loadAll() {
-  if (!bookStore.books.length) await bookStore.fetchBooks()
-  const bookId = bookStore.activeBook?.id
-  if (!bookId) return
-  const r = range.value
-  if (!r.startDate || !r.endDate || r.endDate < r.startDate) return
-  const [ov, cs, ts] = await Promise.all([
-    statisticsApi.overview(bookId, r.startDate, r.endDate),
-    statisticsApi.category(bookId, r.startDate, r.endDate, catType.value),
-    statisticsApi.trend(bookId, r.startDate, r.endDate, r.gran)
-  ])
-  overview.value = ov
-  catStats.value = cs
-  trendStats.value = ts
-  await nextTick()
-  renderCharts()
+  const seq = ++reqSeq
+  try {
+    if (!bookStore.books.length) await bookStore.fetchBooks()
+    const bookId = bookStore.activeBook?.id
+    if (!bookId || seq !== reqSeq) return
+    const r = range.value
+    if (!r.startDate || !r.endDate) return
+    if (r.endDate < r.startDate) {
+      showToast('结束日期不能早于开始日期')
+      return
+    }
+    const [ov, cs, ts] = await Promise.all([
+      statisticsApi.overview(bookId, r.startDate, r.endDate),
+      statisticsApi.category(bookId, r.startDate, r.endDate, catType.value),
+      statisticsApi.trend(bookId, r.startDate, r.endDate, r.gran)
+    ])
+    if (seq !== reqSeq) return
+    overview.value = ov
+    catStats.value = cs
+    trendStats.value = ts
+    await nextTick()
+    if (seq === reqSeq) renderCharts()
+  } catch (err: any) {
+    if (seq !== reqSeq) return
+    showFailToast(err.message || '加载统计数据失败')
+  }
 }
 
 function renderCharts() {
@@ -71,7 +85,7 @@ function renderCharts() {
     if (!pieChart) pieChart = echarts.init(pieRef.value)
     const items = catStats.value.items
     pieChart.setOption({
-      tooltip: { trigger: 'item', formatter: '{b}: ¥{c} ({d}%)' },
+      tooltip: { trigger: 'item', renderMode: 'richText', formatter: '{b}: ¥{c} ({d}%)' },
       series: [
         {
           type: 'pie',

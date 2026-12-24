@@ -61,9 +61,10 @@ async function savePwd() {
       oldPassword: userStore.user?.hasPassword ? pwdForm.oldPassword : undefined,
       newPassword: pwdForm.newPassword
     })
-    await userStore.loadProfile()
     showPwd.value = false
-    showSuccessToast(userStore.user?.hasPassword ? '密码已更新' : '密码设置成功')
+    showSuccessToast(userStore.user?.hasPassword ? '密码已更新，请重新登录' : '密码设置成功，请重新登录')
+    await userStore.logout()
+    router.replace('/login')
   } catch (err: any) {
     showFailToast(err.message || '修改失败')
   }
