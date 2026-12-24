@@ -90,6 +90,8 @@ public class TransactionApplicationService {
         BigDecimal amount = MoneyUtils.requirePositive(req.amount(), "交易金额");
         AppCategory category = requireValidCategory(req.bookId(), req.categoryId(), req.transactionType());
 
+        AppAccount preAcc = accountMapper.selectById(req.accountId());
+        requireActiveAccountInBook(preAcc, req.bookId());
         Map<Long, AppAccount> locked = ledgerDomainService.lockAccountsAscending(List.of(req.accountId()));
         AppAccount account = requireActiveAccountInBook(locked.get(req.accountId()), req.bookId());
 
@@ -134,6 +136,10 @@ public class TransactionApplicationService {
         }
         BigDecimal amount = MoneyUtils.requirePositive(req.amount(), "转账金额");
 
+        AppAccount preFrom = accountMapper.selectById(req.fromAccountId());
+        AppAccount preTo = accountMapper.selectById(req.toAccountId());
+        requireActiveAccountInBook(preFrom, req.bookId());
+        requireActiveAccountInBook(preTo, req.bookId());
         Map<Long, AppAccount> locked = ledgerDomainService.lockAccountsAscending(
                 List.of(req.fromAccountId(), req.toAccountId()));
         AppAccount fromAccount = requireActiveAccountInBook(locked.get(req.fromAccountId()), req.bookId());
@@ -175,12 +181,13 @@ public class TransactionApplicationService {
 
     @Transactional(rollbackFor = Exception.class)
     public TransactionVO updateTransaction(Long userId, Long id, TransactionUpdateRequest req) {
-        AppTransaction tx = transactionMapper.selectById(id);
+        // Lock transaction row BEFORE account locks to serialize concurrent update/delete/reverse
+        AppTransaction tx = transactionMapper.selectByIdForUpdateIncludeDeleted(id);
         if (tx == null) {
             throw new BusinessException(ErrorCode.NOT_FOUND, "交易不存在");
         }
         authService.requireBookAccess(userId, tx.getBookId(), MemberRole.OWNER);
-        if (!TransactionStatus.ACTIVE.name().equals(tx.getStatus())) {
+        if (!TransactionStatus.ACTIVE.name().equals(tx.getStatus()) || Integer.valueOf(1).equals(tx.getDeleted())) {
             throw new BusinessException(ErrorCode.CONFLICT, "仅有效状态的交易允许编辑");
         }
         boolean oldIsTransfer = TransactionType.TRANSFER.name().equals(tx.getTransactionType());
@@ -191,28 +198,36 @@ public class TransactionApplicationService {
 
         BigDecimal newAmount = MoneyUtils.requirePositive(req.amount(), "交易金额");
         AppTransfer oldTransfer = oldIsTransfer ? findTransferByTxId(tx.getId()) : null;
-        TransactionVO beforeSnapshot = enrichSingle(tx, oldTransfer);
+        if (oldIsTransfer && oldTransfer == null) {
+            throw new BusinessException(ErrorCode.CONFLICT, "转账关联记录缺失");
+        }
 
         List<Long> accountIdsToLock = new ArrayList<>();
-        if (oldIsTransfer && oldTransfer != null) {
-            accountIdsToLock.add(oldTransfer.getFromAccountId());
-            accountIdsToLock.add(oldTransfer.getToAccountId());
+        AppCategory validatedCategory = null;
+        if (newIsTransfer) {
             if (req.fromAccountId() == null || req.toAccountId() == null) {
                 throw new BusinessException(ErrorCode.BAD_REQUEST, "转账必须指定转出与转入账户");
             }
             if (req.fromAccountId().equals(req.toAccountId())) {
                 throw new BusinessException(ErrorCode.BAD_REQUEST, "转出账户与转入账户不能相同");
             }
+            requireActiveAccountInBook(accountMapper.selectById(req.fromAccountId()), tx.getBookId());
+            requireActiveAccountInBook(accountMapper.selectById(req.toAccountId()), tx.getBookId());
+            accountIdsToLock.add(oldTransfer.getFromAccountId());
+            accountIdsToLock.add(oldTransfer.getToAccountId());
             accountIdsToLock.add(req.fromAccountId());
             accountIdsToLock.add(req.toAccountId());
         } else {
             if (req.accountId() == null || req.categoryId() == null) {
                 throw new BusinessException(ErrorCode.BAD_REQUEST, "账户与分类不能为空");
             }
+            validatedCategory = requireValidCategory(tx.getBookId(), req.categoryId(), req.transactionType());
+            requireActiveAccountInBook(accountMapper.selectById(req.accountId()), tx.getBookId());
             accountIdsToLock.add(tx.getAccountId());
             accountIdsToLock.add(req.accountId());
         }
 
+        TransactionVO beforeSnapshot = enrichSingle(tx, oldTransfer);
         Map<Long, AppAccount> locked = ledgerDomainService.lockAccountsAscending(accountIdsToLock);
         // Reverse previous net ledger impact per account
         ledgerDomainService.reverseTransactionLedgers(tx.getBookId(), tx.getId(), locked, "编辑交易冲正");
@@ -220,18 +235,29 @@ public class TransactionApplicationService {
         if (newIsTransfer) {
             AppAccount newFrom = requireActiveAccountInBook(locked.get(req.fromAccountId()), tx.getBookId());
             AppAccount newTo = requireActiveAccountInBook(locked.get(req.toAccountId()), tx.getBookId());
+            String newRemark = trimToNull(req.remark());
+            int affected = transactionMapper.update(new AppTransaction(), new LambdaUpdateWrapper<AppTransaction>()
+                    .eq(AppTransaction::getId, tx.getId())
+                    .eq(AppTransaction::getStatus, TransactionStatus.ACTIVE.name())
+                    .eq(AppTransaction::getDeleted, 0)
+                    .set(AppTransaction::getAccountId, newFrom.getId())
+                    .set(AppTransaction::getAmount, newAmount)
+                    .set(AppTransaction::getTransactionDate, req.transactionDate())
+                    .set(AppTransaction::getRemark, newRemark));
+            if (affected != 1) {
+                throw new BusinessException(ErrorCode.CONFLICT, "交易状态已变更，请刷新重试");
+            }
             tx.setAccountId(newFrom.getId());
             tx.setAmount(newAmount);
             tx.setTransactionDate(req.transactionDate());
-            tx.setRemark(trimToNull(req.remark()));
-            transactionMapper.updateById(tx);
+            tx.setRemark(newRemark);
 
             oldTransfer.setFromAccountId(newFrom.getId());
             oldTransfer.setToAccountId(newTo.getId());
             oldTransfer.setAmount(newAmount);
             transferMapper.updateById(oldTransfer);
 
-            String remark = tx.getRemark() != null ? tx.getRemark() : "账户转账";
+            String remark = newRemark != null ? newRemark : "账户转账";
             ledgerDomainService.postLedger(newFrom, tx.getId(), LedgerType.TRANSFER_OUT, LedgerDirection.OUT, newAmount, remark);
             ledgerDomainService.postLedger(newTo, tx.getId(), LedgerType.TRANSFER_IN, LedgerDirection.IN, newAmount, remark);
 
@@ -240,20 +266,35 @@ public class TransactionApplicationService {
                     beforeSnapshot, afterSnapshot, "编辑转账");
             return afterSnapshot;
         } else {
-            AppCategory category = requireValidCategory(tx.getBookId(), req.categoryId(), req.transactionType());
             AppAccount newAccount = requireActiveAccountInBook(locked.get(req.accountId()), tx.getBookId());
+            String newMerchant = trimToNull(req.merchant());
+            String newRemark = trimToNull(req.remark());
+            // Use explicit update wrapper so clearing merchant/remark to null persists reliably
+            int affected = transactionMapper.update(new AppTransaction(), new LambdaUpdateWrapper<AppTransaction>()
+                    .eq(AppTransaction::getId, tx.getId())
+                    .eq(AppTransaction::getStatus, TransactionStatus.ACTIVE.name())
+                    .eq(AppTransaction::getDeleted, 0)
+                    .set(AppTransaction::getTransactionType, req.transactionType().name())
+                    .set(AppTransaction::getCategoryId, validatedCategory.getId())
+                    .set(AppTransaction::getAccountId, newAccount.getId())
+                    .set(AppTransaction::getAmount, newAmount)
+                    .set(AppTransaction::getTransactionDate, req.transactionDate())
+                    .set(AppTransaction::getMerchant, newMerchant)
+                    .set(AppTransaction::getRemark, newRemark));
+            if (affected != 1) {
+                throw new BusinessException(ErrorCode.CONFLICT, "交易状态已变更，请刷新重试");
+            }
             tx.setTransactionType(req.transactionType().name());
-            tx.setCategoryId(category.getId());
+            tx.setCategoryId(validatedCategory.getId());
             tx.setAccountId(newAccount.getId());
             tx.setAmount(newAmount);
             tx.setTransactionDate(req.transactionDate());
-            tx.setMerchant(trimToNull(req.merchant()));
-            tx.setRemark(trimToNull(req.remark()));
-            transactionMapper.updateById(tx);
+            tx.setMerchant(newMerchant);
+            tx.setRemark(newRemark);
 
             LedgerType lt = req.transactionType() == TransactionType.EXPENSE ? LedgerType.EXPENSE : LedgerType.INCOME;
             LedgerDirection dir = req.transactionType() == TransactionType.EXPENSE ? LedgerDirection.OUT : LedgerDirection.IN;
-            ledgerDomainService.postLedger(newAccount, tx.getId(), lt, dir, newAmount, tx.getRemark());
+            ledgerDomainService.postLedger(newAccount, tx.getId(), lt, dir, newAmount, newRemark);
 
             TransactionVO afterSnapshot = enrichSingle(tx, null);
             operationLogService.record(tx.getBookId(), userId, "TRANSACTION", tx.getId(), "UPDATE",
@@ -274,7 +315,8 @@ public class TransactionApplicationService {
 
     private void cancelTransaction(Long userId, Long id, TransactionStatus targetStatus,
                                    boolean markDeleted, String action, String reason) {
-        AppTransaction tx = transactionMapper.selectByIdIncludeDeleted(id);
+        // Lock transaction row FIRST to prevent concurrent double-reversal
+        AppTransaction tx = transactionMapper.selectByIdForUpdateIncludeDeleted(id);
         if (tx == null) {
             throw new BusinessException(ErrorCode.NOT_FOUND, "交易不存在");
         }
@@ -297,11 +339,16 @@ public class TransactionApplicationService {
         Map<Long, AppAccount> locked = ledgerDomainService.lockAccountsAscending(accountIds);
         ledgerDomainService.reverseTransactionLedgers(tx.getBookId(), tx.getId(), locked, reason + "冲正");
 
-        // Use explicit update wrapper so logic-deleted flag can be flipped reliably
-        transactionMapper.update(new AppTransaction(), new LambdaUpdateWrapper<AppTransaction>()
+        // Explicit update wrapper with ACTIVE guard so logic-deleted flag flips atomically
+        int affected = transactionMapper.update(new AppTransaction(), new LambdaUpdateWrapper<AppTransaction>()
                 .eq(AppTransaction::getId, tx.getId())
+                .eq(AppTransaction::getStatus, TransactionStatus.ACTIVE.name())
+                .eq(AppTransaction::getDeleted, 0)
                 .set(AppTransaction::getStatus, targetStatus.name())
                 .set(AppTransaction::getDeleted, markDeleted ? 1 : 0));
+        if (affected != 1) {
+            throw new BusinessException(ErrorCode.CONFLICT, "该交易已撤销或删除，请勿重复操作");
+        }
 
         tx.setStatus(targetStatus.name());
         tx.setDeleted(markDeleted ? 1 : 0);
@@ -354,7 +401,8 @@ public class TransactionApplicationService {
             wrapper.ge(AppTransaction::getTransactionDate, q.startDate().atStartOfDay());
         }
         if (q.endDate() != null) {
-            wrapper.le(AppTransaction::getTransactionDate, q.endDate().atTime(LocalTime.MAX));
+            // Half-open bound avoids MySQL DATETIME rounding 23:59:59.999999999 to next midnight
+            wrapper.lt(AppTransaction::getTransactionDate, q.endDate().plusDays(1).atStartOfDay());
         }
         if (q.type() != null && !q.type().isBlank()) {
             wrapper.eq(AppTransaction::getTransactionType, q.type().trim().toUpperCase());
@@ -371,17 +419,9 @@ public class TransactionApplicationService {
         }
         if (q.accountId() != null) {
             Long accId = q.accountId();
-            List<Long> transferTxIds = transferMapper.selectList(new LambdaQueryWrapper<AppTransfer>()
-                            .eq(AppTransfer::getBookId, q.bookId())
-                            .and(w -> w.eq(AppTransfer::getFromAccountId, accId)
-                                    .or().eq(AppTransfer::getToAccountId, accId)))
-                    .stream().map(AppTransfer::getTransactionId).toList();
-            if (transferTxIds.isEmpty()) {
-                wrapper.eq(AppTransaction::getAccountId, accId);
-            } else {
-                wrapper.and(w -> w.eq(AppTransaction::getAccountId, accId)
-                        .or().in(AppTransaction::getId, transferTxIds));
-            }
+            wrapper.and(w -> w.eq(AppTransaction::getAccountId, accId)
+                    .or().apply("id IN (SELECT transaction_id FROM app_transfer WHERE book_id = {0} AND (from_account_id = {1} OR to_account_id = {1}))",
+                            q.bookId(), accId));
         }
         if (q.minAmount() != null) {
             wrapper.ge(AppTransaction::getAmount, q.minAmount());
@@ -462,8 +502,11 @@ public class TransactionApplicationService {
 
     private AppCategory requireValidCategory(Long bookId, Long categoryId, TransactionType txType) {
         AppCategory cat = categoryMapper.selectById(categoryId);
-        if (cat == null || !cat.getBookId().equals(bookId)) {
-            throw new BusinessException(ErrorCode.BAD_REQUEST, "分类不存在或不属于当前账本");
+        if (cat == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "分类不存在");
+        }
+        if (!cat.getBookId().equals(bookId)) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "无权使用其他账本的分类");
         }
         if (!Integer.valueOf(1).equals(cat.getStatus())) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "该分类已停用");
@@ -475,8 +518,11 @@ public class TransactionApplicationService {
     }
 
     private AppAccount requireActiveAccountInBook(AppAccount account, Long bookId) {
-        if (account == null || !account.getBookId().equals(bookId)) {
-            throw new BusinessException(ErrorCode.BAD_REQUEST, "账户不存在或不属于当前账本");
+        if (account == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "账户不存在");
+        }
+        if (!account.getBookId().equals(bookId)) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "无权使用其他账本的账户");
         }
         if (!Integer.valueOf(1).equals(account.getStatus())) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "账户已停用");

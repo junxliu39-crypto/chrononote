@@ -9,4 +9,7 @@ public interface AppTransactionMapper extends BaseMapper<AppTransaction> {
 
     @Select("SELECT * FROM app_transaction WHERE id = #{id}")
     AppTransaction selectByIdIncludeDeleted(@Param("id") Long id);
+
+    @Select("SELECT * FROM app_transaction WHERE id = #{id} FOR UPDATE")
+    AppTransaction selectByIdForUpdateIncludeDeleted(@Param("id") Long id);
 }
