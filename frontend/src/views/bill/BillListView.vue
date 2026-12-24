@@ -60,9 +60,12 @@ const exportActions = [
   { name: '导出 Excel (.xlsx)', value: 'xlsx' }
 ]
 
+let reqSeq = 0
+
 async function fetchPage(reset = false) {
   const bookId = bookStore.activeBook?.id
   if (!bookId) return
+  const seq = ++reqSeq
   if (reset) {
     pageNum.value = 1
     records.value = []
@@ -84,6 +87,7 @@ async function fetchPage(reset = false) {
       pageNum: pageNum.value,
       pageSize
     })
+    if (seq !== reqSeq) return
     total.value = res.total
     records.value = reset ? res.records : [...records.value, ...res.records]
     if (records.value.length >= res.total || res.records.length < pageSize) {
@@ -92,10 +96,11 @@ async function fetchPage(reset = false) {
       pageNum.value += 1
     }
   } catch (err: any) {
+    if (seq !== reqSeq) return
     showFailToast(err.message || '加载账单失败')
     finished.value = true
   } finally {
-    loading.value = false
+    if (seq === reqSeq) loading.value = false
   }
 }
 
@@ -183,6 +188,7 @@ onMounted(async () => {
     <van-list
       v-model:loading="loading"
       :finished="finished"
+      :immediate-check="false"
       finished-text="没有更多账单了"
       @load="fetchPage(false)"
     >

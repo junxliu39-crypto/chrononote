@@ -74,12 +74,22 @@ async function ensureBootstrap() {
   toAccountId.value = accountStore.activeAccounts.find((a) => a.id !== defaultAcc?.id)?.id || defaultAcc?.id || null
 }
 
+function normalizeAmountForInput(raw: string | number): string {
+  const s = String(raw).trim()
+  if (!s || !/^\d+(\.\d+)?$/.test(s)) return '0'
+  const [intPart, decPart] = s.split('.')
+  const cleanInt = intPart.replace(/^0+(?=\d)/, '') || '0'
+  if (!decPart) return cleanInt
+  const cleanDec = decPart.replace(/0+$/, '')
+  return cleanDec ? `${cleanInt}.${cleanDec}` : cleanInt
+}
+
 async function loadExisting(id: number, asCopy: boolean) {
   const detail = await transactionApi.detail(id)
   const tx = detail.transaction
   txType.value = tx.transactionType
   origWasTransfer.value = !asCopy && tx.transactionType === 'TRANSFER'
-  amountStr.value = String(Number(tx.amount))
+  amountStr.value = normalizeAmountForInput(tx.amount)
   categoryId.value = tx.categoryId || null
   accountId.value = tx.accountId || null
   fromAccountId.value = tx.fromAccountId || tx.accountId || null
@@ -160,7 +170,7 @@ async function handleSubmit(continueAfter: boolean) {
         remark: remark.value.trim()
       })
       showSuccessToast('已保存修改')
-      await accountStore.fetchAccounts(bookId, false)
+      await accountStore.fetchAccounts(bookId, false).catch(() => {})
       router.back()
       return
     }
@@ -196,7 +206,7 @@ async function handleSubmit(continueAfter: boolean) {
 
     storage.setLastTxType(txType.value)
     idemKey.value = createIdempotencyKey()
-    await accountStore.fetchAccounts(bookId, false)
+    await accountStore.fetchAccounts(bookId, false).catch(() => {})
     showSuccessToast('记账成功')
 
     if (continueAfter) {
