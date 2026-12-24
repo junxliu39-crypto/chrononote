@@ -1,0 +1,77 @@
+* {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: #E8EDF3;
+  color: var(--cn-text);
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.cn-app-shell {
+  width: 100%;
+  min-height: 100vh;
+  background: var(--cn-bg);
+  position: relative;
+}
+
+@media (min-width: 481px) {
+  .cn-app-shell {
+    max-width: 430px;
+    margin: 0 auto;
+    box-shadow: 0 0 36px rgba(15, 23, 42, 0.14);
+    border-left: 1px solid rgba(15, 23, 42, 0.06);
+    border-right: 1px solid rgba(15, 23, 42, 0.06);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.cn-card {
+  background: var(--cn-surface);
+  border-radius: var(--cn-radius);
+  box-shadow: var(--cn-shadow);
+  padding: 16px;
+}
+
+.cn-amount-income {
+  color: var(--cn-income);
+}
+
+.cn-amount-expense {
+  color: var(--cn-expense);
+}
+
+.cn-amount-transfer {
+  color: var(--cn-transfer);
+}
+
+.cn-page {
+  min-height: 100vh;
+  padding-bottom: 24px;
+}
+
+.cn-page-with-tabbar {
+  padding-bottom: 84px;
+}
+
+.cn-section-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--cn-text);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.cn-muted {
+  color: var(--cn-text-muted);
+  font-size: 12px;
+}

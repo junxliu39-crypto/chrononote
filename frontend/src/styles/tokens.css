@@ -1,0 +1,21 @@
+:root {
+  --cn-primary: #1E4E79;
+  --cn-primary-bright: #2563EB;
+  --cn-primary-soft: #EFF6FF;
+  --cn-gold: #D99B26;
+  --cn-gold-soft: #FEF3C7;
+  --cn-wechat: #07C160;
+  --cn-bg: #F4F6F9;
+  --cn-surface: #FFFFFF;
+  --cn-border: #E5E7EB;
+  --cn-text: #111827;
+  --cn-text-muted: #6B7280;
+  --cn-income: #16A34A;
+  --cn-income-soft: #DCFCE7;
+  --cn-expense: #DC2626;
+  --cn-expense-soft: #FEE2E2;
+  --cn-transfer: #2563EB;
+  --cn-transfer-soft: #DBEAFE;
+  --cn-radius: 14px;
+  --cn-shadow: 0 4px 18px rgba(15, 23, 42, 0.06);
+}
