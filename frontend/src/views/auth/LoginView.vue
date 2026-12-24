@@ -13,7 +13,9 @@ const router = useRouter()
 const userStore = useUserStore()
 const bookStore = useBookStore()
 
-const wechatConfig = ref<WeChatConfigVO>({ mode: 'mock', appId: 'mock_app_id' })
+const wechatConfig = ref<WeChatConfigVO | null>(null)
+const configError = ref('')
+const sendingSms = ref(false)
 const showWeChatPopup = ref(false)
 const mockNickname = ref('拾光微信用户')
 const loading = ref(false)
@@ -37,8 +39,8 @@ const accountPassword = ref('')
 onMounted(async () => {
   try {
     wechatConfig.value = await authApi.getWeChatConfig()
-  } catch {
-    // keep mock fallback display
+  } catch (err: any) {
+    configError.value = err?.message || '获取微信登录配置失败'
   }
   const code = route.query.code
   if (typeof code === 'string' && code.trim()) {
@@ -69,12 +71,28 @@ async function finishLogin(isNewUser?: boolean | null) {
     // HomeView will retry
   }
   showSuccessToast(isNewUser ? '欢迎加入拾光记账' : '登录成功')
-  const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/home'
-  router.replace(redirect)
+  const rawRedirect = typeof route.query.redirect === 'string' ? route.query.redirect : ''
+  const safeRedirect = rawRedirect.startsWith('/') && !rawRedirect.startsWith('//') && !rawRedirect.startsWith('/login')
+    ? rawRedirect
+    : '/home'
+  router.replace(safeRedirect)
 }
 
 async function handleWeChatClick() {
-  if (wechatConfig.value.mode === 'oauth' && wechatConfig.value.authorizeUrl) {
+  if (!wechatConfig.value) {
+    try {
+      wechatConfig.value = await authApi.getWeChatConfig()
+      configError.value = ''
+    } catch (err: any) {
+      showFailToast(err?.message || '获取微信登录配置失败，请使用其他方式登录')
+      return
+    }
+  }
+  if (wechatConfig.value.mode.toLowerCase() === 'oauth') {
+    if (!wechatConfig.value.authorizeUrl) {
+      showFailToast('微信授权地址未配置，请联系管理员或使用手机登录')
+      return
+    }
     window.location.href = wechatConfig.value.authorizeUrl
     return
   }
@@ -106,7 +124,8 @@ async function handleSendSms() {
     showToast('请输入正确的11位手机号')
     return
   }
-  if (countdown.value > 0) return
+  if (countdown.value > 0 || sendingSms.value) return
+  sendingSms.value = true
   try {
     const res = await authApi.sendSms({ phone: phone.value.trim(), scene: 'LOGIN' })
     devCodeHint.value = res.devCode || ''
@@ -116,7 +135,9 @@ async function handleSendSms() {
     startCountdown(res.cooldownSeconds || 60)
     showSuccessToast('验证码已发送')
   } catch (err: any) {
-    showFailToast(err.message || '发送失败')
+    showFailToast(err?.message || '发送失败')
+  } finally {
+    sendingSms.value = false
   }
 }
 
@@ -185,6 +206,7 @@ async function handleAccountLogin() {
         round
         class="wechat-btn"
         :loading="loading && !activeMethod"
+        :disabled="loading"
         @click="handleWeChatClick"
       >
         <van-icon name="wechat" size="20" style="margin-right: 6px; vertical-align: -4px" />
@@ -229,7 +251,7 @@ async function handleAccountLogin() {
               <van-field v-model="phone" type="tel" maxlength="11" label="手机号" placeholder="请输入11位手机号" />
               <van-field v-model="smsCode" type="digit" maxlength="6" label="验证码" placeholder="6位验证码">
                 <template #button>
-                  <van-button size="small" plain type="primary" :disabled="countdown > 0" @click="handleSendSms">
+                  <van-button size="small" plain type="primary" :loading="sendingSms" :disabled="countdown > 0 || sendingSms" @click="handleSendSms">
                     {{ countdown > 0 ? `${countdown}s` : '获取验证码' }}
                   </van-button>
                 </template>

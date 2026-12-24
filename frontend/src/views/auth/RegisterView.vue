@@ -13,6 +13,7 @@ const bookStore = useBookStore()
 
 const activeTab = ref<'phone' | 'account'>('phone')
 const loading = ref(false)
+const sendingSms = ref(false)
 
 // Phone register
 const phone = ref('')
@@ -49,7 +50,8 @@ async function handleSendSms() {
     showToast('请输入正确的11位手机号')
     return
   }
-  if (countdown.value > 0) return
+  if (countdown.value > 0 || sendingSms.value) return
+  sendingSms.value = true
   try {
     const res = await authApi.sendSms({ phone: phone.value.trim(), scene: 'REGISTER' })
     devCodeHint.value = res.devCode || ''
@@ -59,7 +61,9 @@ async function handleSendSms() {
     startCountdown(res.cooldownSeconds || 60)
     showSuccessToast('验证码已发送')
   } catch (err: any) {
-    showFailToast(err.message || '发送失败')
+    showFailToast(err?.message || '发送失败')
+  } finally {
+    sendingSms.value = false
   }
 }
 
@@ -135,7 +139,7 @@ async function handleAccountRegister() {
               <van-field v-model="phone" type="tel" maxlength="11" label="手机号" placeholder="请输入11位手机号" />
               <van-field v-model="smsCode" type="digit" maxlength="6" label="验证码" placeholder="6位验证码">
                 <template #button>
-                  <van-button size="small" plain type="primary" :disabled="countdown > 0" @click="handleSendSms">
+                  <van-button size="small" plain type="primary" :loading="sendingSms" :disabled="countdown > 0 || sendingSms" @click="handleSendSms">
                     {{ countdown > 0 ? `${countdown}s` : '获取验证码' }}
                   </van-button>
                 </template>
