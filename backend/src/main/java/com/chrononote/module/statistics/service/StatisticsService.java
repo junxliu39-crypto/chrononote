@@ -18,9 +18,9 @@ import org.springframework.stereotype.Service;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
-import java.time.LocalTime;
 import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -92,6 +92,10 @@ public class StatisticsService {
                 continue;
             }
             long rootId = (cat.getParentId() != null && cat.getParentId() > 0L) ? cat.getParentId() : cat.getId();
+            AppCategory root = catMap.get(rootId);
+            if (root == null) {
+                continue;
+            }
             BigDecimal amt = MoneyUtils.scale(tx.getAmount());
             amountByRoot.merge(rootId, amt, (a, b) -> MoneyUtils.scale(a.add(b)));
             countByRoot.merge(rootId, 1L, Long::sum);
@@ -101,9 +105,6 @@ public class StatisticsService {
         List<CategoryStatItemVO> items = new ArrayList<>();
         for (Map.Entry<Long, BigDecimal> entry : amountByRoot.entrySet()) {
             AppCategory root = catMap.get(entry.getKey());
-            if (root == null) {
-                continue;
-            }
             BigDecimal pct = total.compareTo(BigDecimal.ZERO) > 0
                     ? entry.getValue().multiply(HUNDRED).divide(total, 2, RoundingMode.HALF_UP)
                     : MoneyUtils.zero();
@@ -111,7 +112,8 @@ public class StatisticsService {
                     root.getId(), root.getCategoryName(), root.getIcon(), root.getColor(),
                     entry.getValue(), pct, countByRoot.getOrDefault(entry.getKey(), 0L)));
         }
-        items.sort(Comparator.comparing(CategoryStatItemVO::amount).reversed());
+        items.sort(Comparator.comparing(CategoryStatItemVO::amount).reversed()
+                .thenComparing(CategoryStatItemVO::categoryId));
         return new CategoryStatsVO(total, items);
     }
 
@@ -126,6 +128,9 @@ public class StatisticsService {
         Map<String, BigDecimal> incomeMap = new LinkedHashMap<>();
         Map<String, BigDecimal> expenseMap = new LinkedHashMap<>();
         if ("DAY".equals(gran)) {
+            if (ChronoUnit.DAYS.between(startDate, endDate) > 366) {
+                throw new BusinessException(ErrorCode.BAD_REQUEST, "按日趋势跨度不能超过366天");
+            }
             LocalDate cursor = startDate;
             while (!cursor.isAfter(endDate)) {
                 String label = cursor.toString();
@@ -134,6 +139,9 @@ public class StatisticsService {
                 cursor = cursor.plusDays(1);
             }
         } else {
+            if (ChronoUnit.MONTHS.between(YearMonth.from(startDate), YearMonth.from(endDate)) > 60) {
+                throw new BusinessException(ErrorCode.BAD_REQUEST, "按月趋势跨度不能超过60个月");
+            }
             YearMonth cursor = YearMonth.from(startDate);
             YearMonth last = YearMonth.from(endDate);
             while (!cursor.isAfter(last)) {
@@ -190,6 +198,9 @@ public class StatisticsService {
         }
         if (endDate.isBefore(startDate)) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "结束日期不能早于开始日期");
+        }
+        if (endDate.equals(LocalDate.MAX)) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "结束日期超出有效范围");
         }
     }
 }

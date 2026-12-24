@@ -188,6 +188,11 @@ class StatisticsAndExportIntegrationTest {
         List<Map<Integer, String>> rows = EasyExcel.read(new ByteArrayInputStream(xlsxBytes))
                 .sheet().doReadSync();
         assertEquals(4, rows.size()); // income + 2 expenses + 1 transfer (deleted excluded)
+        List<String> amounts = rows.stream().map(r -> r.get(3)).toList();
+        assertTrue(amounts.contains("10000.00"));
+        assertTrue(amounts.contains("120.00"));
+        assertTrue(amounts.contains("80.00"));
+        assertTrue(amounts.contains("2000.00"));
 
         // IDOR 403
         mockMvc.perform(get("/api/statistics/overview").header("Authorization", "Bearer " + tokenB)
@@ -199,8 +204,16 @@ class StatisticsAndExportIntegrationTest {
                         .param("startDate", "2026-12-01").param("endDate", "2026-12-31")
                         .param("type", "EXPENSE"))
                 .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/statistics/trend").header("Authorization", "Bearer " + tokenB)
+                        .param("bookId", String.valueOf(bookA))
+                        .param("startDate", "2026-12-01").param("endDate", "2026-12-31")
+                        .param("granularity", "DAY"))
+                .andExpect(status().isForbidden());
         mockMvc.perform(get("/api/export/transactions").header("Authorization", "Bearer " + tokenB)
                         .param("bookId", String.valueOf(bookA)).param("format", "csv"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/export/transactions").header("Authorization", "Bearer " + tokenB)
+                        .param("bookId", String.valueOf(bookA)).param("format", "xlsx"))
                 .andExpect(status().isForbidden());
     }
 }

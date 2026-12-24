@@ -85,9 +85,10 @@ public class ExportService {
             return "";
         }
         String value = raw;
-        if (!value.isEmpty()) {
-            char first = value.charAt(0);
-            if (first == '=' || first == '+' || first == '-' || first == '@') {
+        String stripped = value.stripLeading();
+        if (!stripped.isEmpty()) {
+            char first = stripped.charAt(0);
+            if (first == '=' || first == '+' || first == '-' || first == '@' || first == '\t' || first == '\r') {
                 value = "'" + value;
             }
         }
